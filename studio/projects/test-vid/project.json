@@ -67,9 +67,9 @@
     "graphics": "broll"
   },
   "lastRender": {
-    "file": "test-vid-scale-120.mp4",
-    "label": "scale-120",
-    "at": "2026-11-09T15:35:32.748Z",
+    "file": "test-vid-m-120s.mp4",
+    "label": "m-120s",
+    "at": "2026-11-14T14:41:20.901Z",
     "captions": true,
     "settings": {
       "captions": true,

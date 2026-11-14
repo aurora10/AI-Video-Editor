@@ -120,14 +120,40 @@ Useful flags: `--from`/`--to` (accepts `m:ss` or seconds), `--captions word|phra
     540x960 · 55.30s · 4.1 MB · rendered in 42.9s
 ```
 
-**How long it will take** — measured on this machine, not estimated: `wall ≈ 14 s + 0.5 × program
-seconds` (8.1 s → 18 s · 55.3 s → 43 s · 104 s → 66 s). So a 2-minute passage is ~75 s, a 10-minute
-one is ~5 min. Tell the user the estimate **before** starting anything longer than a couple of
+**How long it will take** — measured on this machine, not estimated: `wall ≈ 1 s + 0.4 × program
+seconds` (6.4 s → 2.6 s · 37 s → 14.5 s · 104 s → 37.5 s). So a 2-minute passage is ~50 s and a
+10-minute one ~4 min. Tell the user the estimate **before** starting anything longer than a couple of
 minutes, and remember the pane's server kills a render at 15 minutes (~28 min of video).
+
+The renderer seeks to the passage instead of decoding from the start of the file; that is why the cost
+no longer depends on where the passage sits. Do not "optimise" it back.
 
 Never render the whole source to let the user "review everything": render the window under review.
 Preparation, not rendering, is what scales with the length of the file (4K60 on this machine:
 0.24× realtime, so 8 minutes of footage is ~33 minutes of work).
+
+## 5b. The final export (only when the user is happy)
+
+```sh
+pnpm render-clip <slug> --label final --final --from <passage start> --to <passage end>
+```
+
+Renders the **same edit** from the ORIGINAL master at 1080p (1080×1920 vertical / 1920×1080 wide) at the
+source's frame rate, and writes a delivery bundle to `out/final/`:
+
+| file | contents |
+|---|---|
+| `<slug>-<label>.mp4` | libx264 medium crf18, AAC 192k, faststart |
+| `<slug>-<label>.srt` | one cue per caption, chained (each ends where the next starts) |
+| `<slug>-<label>.jpg` | thumbnail from a third of the way in |
+| `<slug>-<label>.delivery.json` | source, window, settings, sizes, sha256 of each file |
+
+**Cost: ~10 s of wall time per second of finished 1080p60 video** (measured: an 18 s passage of 4K60
+source → 15.5 s of video in 152 s). So a 45 s passage is ~7 minutes and a 10-minute one ~1.5 hours —
+**say this before you start it**, and only render the passage the user actually intends to publish.
+
+Two rules: never iterate on the final (judge on previews), and never present a `--no-captions` control
+render as a deliverable — controls always land in `out/controls/`.
 
 ## 6. Verify before you claim anything
 

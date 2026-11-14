@@ -2,6 +2,54 @@
 
 One row per step. **A step is `pass` only when the verification command's output is pasted here.** States: `todo · wip · pass · fail · blocked · cut`.
 
+Last updated: session 18 — **you can now produce a final**: 1080p from the original master, with subtitles, thumbnail and a delivery record. Getting there uncovered two silent defects that had been in every render of this project.
+
+## The final export, and two defects it exposed (session 18)
+
+The owner asked "when I like the final cut, how do I produce high quality?" The honest answer was that it
+did not exist — ADR-010 described two grades, only the preview had been built. Now `--final` renders the
+same edit from the master at 1080p and writes a delivery bundle: `.mp4` (libx264 medium crf18, AAC 192k),
+`.srt` (one chained cue per caption), `.jpg` (thumbnail), `.delivery.json` (source, window, settings,
+sizes, sha256). Measured: an 18 s passage of 4K60 source → 15.5 s of 1080p60 video in **152 s**.
+
+Building it exposed two defects that were already shipping:
+
+**1. Every render was 25 fps, from a 60 fps source.** ffmpeg's default CFR output resampled the filter
+output to 25 fps and silently discarded the rest. Measured: 51 output frames from 120 input frames per
+2 seconds — 58 % of the frames gone. Timestamps stayed correct, so cuts, captions and lip-sync all looked
+right; only motion was wrong, which is exactly the kind of thing a checker that measures geometry never
+notices. Fixed with `-fps_mode passthrough`; previews now run at the proxy's 30 fps and finals at the
+master's 60. This invalidated nothing measured before it (geometry, SSIM, caption placement all hold),
+but every "smoothness" impression formed on those renders was formed on 25 fps.
+
+**2. Renders decoded from the beginning of the file.** The select expression drops everything outside the
+window, but ffmpeg had already decoded it. On the 540p proxy that cost a few seconds; on a 4K master it
+meant **~15 minutes of decoding before the first output frame** for a window at 3:42, and it would grow
+linearly — a window at 25:00 would have decoded for 25 minutes. Fixed with an input seek plus a bounded
+read, and the select/aselect expressions rebased to the seek point.
+
+`-copyts` is the trap here and it cost an hour: it looks like the obvious way to keep absolute
+timestamps, and it **cancels the seek** (measured: 0 frames decoded in 40 s) because preserving original
+timestamps makes ffmpeg decode from the start. Rejected, with the reason recorded in the code.
+
+**Side effect worth keeping:** previews got ~3× faster, because the "14 s fixed cost" in the old model
+was almost entirely decode-to-window. Re-measured: `wall ≈ 1 s + 0.4 × program seconds` (6.4 s → 2.6 s ·
+37 s → 14.5 s · 104 s → 37.5 s), against `14 s + 0.5 ×` before. The measured cost tables in the testing
+guide and the skill were replaced with these numbers.
+
+**Verified:**
+
+- caption placement at final quality vs a settings-matched 1080p60 control: **PASS**, 12/12 frames,
+  0 pixels over a face — this is the check that proves the proxy→master face-geometry scaling is right
+- the SRT is chained correctly (each cue ends where the next starts) after a first attempt produced
+  cues that all ran to the last frame
+- `delivery.json` carries real sha256s and byte counts for the video and subtitles; the thumbnail is
+  1080×1920
+- a `--no-captions` control can no longer land in `out/final/` (it briefly did; controls are measuring
+  instruments and belong in `out/controls/` alone)
+
+Still missing for delivery: 4K output, a music bed, per-platform variants, and upload.
+
 Last updated: session 17 — **you can now start it with one command from a fresh clone.** `./start.sh` finds the harness, generates the profile if it is missing, refreshes the agent's skill, and refuses to start a second server. The testing guide gained a Day 0, a plain-language pipeline explainer, a glossary, a folder map, and troubleshooting.
 
 ## Onboarding was missing, and the guide started after it (session 17)

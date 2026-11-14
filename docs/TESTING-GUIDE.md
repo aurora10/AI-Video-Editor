@@ -147,6 +147,10 @@ and where every pause is.
 **Then it reports what it found and proposes a cut** — how many pauses, how much dead air, what it would
 remove. You read that, and only then does a video appear.
 
+And when you are happy with the result there is a **final step**: the same edit, rendered properly from
+your original file, with a subtitle file, a thumbnail and a delivery record (Part 6b). Everything before
+that is a fast preview.
+
 ## What that means for you
 
 - The first video of the day takes a while; the second request on the same video is fast.
@@ -208,6 +212,7 @@ layer.
 3. captions                 →  "put captions on, word by word"
 4. graphics / B-roll        →  "generate some graphics, show me first"
 5. review                   →  "watch it and tell me what's weak"
+6. export                   →  "I like it — give me the final and the subtitles"
 ```
 
 Each step is one conversation turn plus one wait. If a step gets worse, say so in the words you would use
@@ -233,12 +238,18 @@ Rendering scales with how much video you render. Measured on the preview path, t
 
 | passage | took |
 |---|---|
-| 8 s | 18 s |
-| 55 s | 43 s |
-| 104 s | 66 s |
+| 6.4 s | 2.6 s |
+| 37 s | 14.5 s |
+| 104 s | 37.5 s |
 
-Which fits **≈14 s of fixed cost + half a second per second of video**: 30 s → ~29 s, 2 min → ~75 s,
-10 min → ~5.3 min. The first three are measured; past 2 minutes is extrapolation from the same line.
+Which fits **≈0.4 s per second of video, plus about a second**. So 30 s → ~12 s, 45 s → ~19 s,
+2 min → ~50 s, 10 min → ~4 min. The first three are measured; longer is extrapolation.
+
+**A correction worth knowing:** this used to be much slower — a 45-second passage took ~45 s. The cause
+was not the encoder: the renderer decoded the file **from its beginning** to reach your passage and then
+threw away everything before it, so the cost depended on where the passage sat. That is fixed; a passage
+at minute 25 now costs the same as one at minute 3.
+
 
 **The consequence that matters:** the editor renders **the passage you are working on**, not the whole
 file. Editing a 20-minute interview in 60-second windows costs the same per iteration as editing a
@@ -264,6 +275,44 @@ Preparation is paid **once per video**, and it is cached.
 Two honest caveats: the test copies above were encoded with fast settings, so real camera H.264 decodes
 somewhat slower; and nothing longer than 105 seconds has been rendered, so the long-form rows are
 estimates.
+
+## Part 6b — When you like it, make the final
+
+Everything you have been watching is a **preview**: small, fast, made from a lightweight copy of your
+video. When the cut is right, ask for the real thing:
+
+> **Say:** *"I like it. Give me the final — and the subtitle file."*
+
+**You get four files** in `studio/out/final/`, named after the project:
+
+| file | what it is |
+|---|---|
+| `<name>.mp4` | **1080p** video (vertical 1080×1920 or wide 1920×1080), at the source's frame rate — 60 fps if you shot 60 |
+| `<name>.srt` | the subtitles as a separate file, one cue per caption, timed to the video. This is what YouTube and most editors want |
+| `<name>.jpg` | one frame from a third of the way in, as a thumbnail |
+| `<name>.delivery.json` | what was rendered, from which source, with sizes and fingerprints, so you can prove later which file is which |
+
+**The edit is identical to the preview** — same cuts, same words, same graphics, same positions. The
+difference is that it is decoded from your original file instead of the lightweight copy, and encoded at
+delivery quality instead of preview quality. That is why it is slower.
+
+**Measured cost** (this machine, an 18-second passage of 4K60 footage → 15.5 s of finished video):
+
+| | |
+|---|---|
+| preview, same passage | ~6 s |
+| **final, same passage** | **~2.5 min** |
+| rough rule | **~10 s of waiting per second of finished 1080p60 video** |
+
+That is the price of decoding 4K and encoding 1080p60 at delivery quality. Three things to know:
+
+1. **It is a one-off**, not part of the loop. Judge on previews; export once.
+2. **Render the passage you intend to publish.** The editor exports the window you are working on, so
+   exporting a 45-second piece takes ~7 minutes, and exporting a 10-minute one would take ~1.5 hours.
+3. **Ask for it only after the cut is settled.** Re-exporting after a change costs the same again.
+
+**What is still missing** (so you don't look for it): no 4K delivery, no music bed, no uploading anywhere,
+and no per-platform variants (the same file goes everywhere).
 
 ---
 
@@ -491,7 +540,7 @@ re-render, so wait for it (or the next click queues behind it).
 
 | Known limitation | What you will see |
 |---|---|
-| **No final quality** | everything is a small preview. No 1080p export, no subtitle file, no thumbnail, no uploading |
+| **Final export is 1080p only, single pass** | `--final` gives 1080p + subtitles + thumbnail + a record (Part 6b). No 4K delivery, no music bed, no per-platform variants, no uploading |
 | **No drag-to-trim** | you choose a passage; you cannot drag its in/out points |
 | **Graphics land where the AI decides** | 32 % of the width, on the side away from your face, top corner. No size slider, no drag |
 | **No B-roll library** | you can point it at files in `assets/`; there is no search or tagging |
@@ -528,6 +577,7 @@ Day 0 / T1 / T2 / T3   (delete what does not apply)
 - T1.7 B-roll:
 - T1.9 the review it gave:
 - T2.3 would I pay for this cut?
+- the final export: is 1080p enough? did the subtitles match the words?
 
 ## What broke
 step | what I expected | what happened

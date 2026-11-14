@@ -4,7 +4,8 @@
  * Cuts a window of the source, removes pauses, burns captions in program time, and
  * writes a reviewable MP4. This is the T0 path: no browser, no model, one ffmpeg run.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -56,8 +57,21 @@ const fontKey = opt('font', stored.font ?? 'inter')!
 const font = resolveFont(fontKey)
 
 const src = record.sources[0]
-const proxy: string = src.proxies.preview
-if (!existsSync(proxy)) { console.error(`missing preview proxy: ${proxy}`); process.exit(2) }
+// Two tiers (ADR-010). Preview is the default and works from the small proxy, so a note round stays
+// fast. `--final` renders the same edit from the ORIGINAL master at delivery resolution: the cut,
+// captions and graphics are identical — only what is decoded and encoded changes. It costs a full
+// master decode (4K60 HEVC measured at 0.29x realtime here), so it is what you ask for once you like
+// the cut, not something to iterate on.
+const isFinal = argv.includes('--final')
+const input: string = isFinal ? src.path : src.proxies.preview
+if (!existsSync(input)) {
+  console.error(isFinal ? `missing master: ${input}` : `missing preview proxy: ${input}`)
+  process.exit(2)
+}
+// Face samples are measured on the proxy, but all geometry below is in INPUT pixels, so the sample
+// coordinates must be scaled whenever the two differ (preview: 1:1, final: the master is much larger).
+const proxyProbe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', src.proxies.preview], { encoding: 'utf8' })
+const [PROXY_W, PROXY_H] = proxyProbe.stdout.trim().split(',').map(Number) as [number, number]
 
 const raw = Transcript.parse(JSON.parse(await readFile(join(paths.analysis, `transcript.${src.id}.json`), 'utf8')))
 const silence = await detectSilence(src.proxies.audio, src.id)
@@ -120,18 +134,22 @@ const orientation = (opt('orientation', stored.orientation ?? 'horizontal') as '
 const background = (opt('background', stored.background ?? 'none') as 'none' | 'blur' | 'studio')
 /** Vertical + a background treatment means "fit the whole frame", not "crop a strip out of it". */
 const wantsFill = orientation === 'vertical' && background !== 'none'
-const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', proxy], { encoding: 'utf8' })
+const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', input], { encoding: 'utf8' })
 const [SRC_W, SRC_H] = probe.stdout.trim().split(',').map(Number) as [number, number]
-// Vertical preview: 9:16 at the same pixel budget as the 540p landscape preview.
-const W = orientation === 'vertical' ? 540 : SRC_W
-const H = orientation === 'vertical' ? 960 : SRC_H
+// Preview: 9:16 at the same pixel budget as the 540p landscape preview. Final: 1080p delivery, with
+// the same 9:16 / 16:9 geometry so every position computed below scales with it.
+const W = orientation === 'vertical' ? (isFinal ? 1080 : 540) : (isFinal ? 1920 : SRC_W)
+const H = orientation === 'vertical' ? (isFinal ? 1920 : 960) : (isFinal ? 1080 : SRC_H)
+// Face geometry scaling: proxy pixels -> input pixels.
+const faceScale = isFinal ? SRC_H / PROXY_H : 1
 
 console.log(`\nrendering ${label}: ${opt('from')} → ${opt('to')} (source window ${((toMs - fromMs) / 1000).toFixed(1)}s)`)
 console.log(`  kept ${win.regions.length} speech regions · removed ${(win.removedMs / 1000).toFixed(1)}s of pause · program ${(win.programDurationMs / 1000).toFixed(1)}s`)
 
 // --- faces → one stable caption baseline for the whole clip --------------
-const faces = await detectFaces({ proxyPath: proxy, analysisDir: paths.analysis, srcId: src.id })
-const gapPx = Math.round((orientation === 'vertical' ? 960 : H) * 0.045)
+// Always sampled from the proxy: it is cached, cheap, and geometry is scaled below.
+const faces = await detectFaces({ proxyPath: src.proxies.preview, analysisDir: paths.analysis, srcId: src.id })
+const gapPx = Math.round(H * 0.045)
 const bottomSafe = Math.round(H * 0.97)
 
 // Median chin across the pages actually being shown (source time), not per frame: a
@@ -146,7 +164,7 @@ const srcForProgram = (progMs: number): number => {
 }
 const chins = faces.samples
   .filter((s) => s.face !== undefined)
-  .map((s) => ({ atMs: s.atMs, chinY: s.face!.chinY }))
+  .map((s) => ({ atMs: s.atMs, chinY: s.face!.chinY * faceScale }))
   .filter((s) => {
     const prog = s.atMs
     return prog >= fromMs && prog < toMs
@@ -167,7 +185,7 @@ const medianChinSrc = chins.length === 0
 const cropW = orientation === 'vertical' ? Math.round((SRC_H * 9) / 16 / 2) * 2 : SRC_W
 const faceCenters = faces.samples
   .filter((s) => s.face !== undefined)
-  .map((s) => s.face!.x + s.face!.w / 2)
+  .map((s) => (s.face!.x + s.face!.w / 2) * faceScale)
   .sort((a, b) => a - b)
 const medianFaceX = faceCenters.length === 0 ? SRC_W / 2 : faceCenters[Math.floor(faceCenters.length / 2)]!
 const cropX = orientation === 'vertical'
@@ -256,7 +274,7 @@ for (const page of pages) {
 }
 void srcForProgram
 
-const assPath = join(paths.render, `${label}.ass`)
+const assPath = join(paths.render, `${label}${isFinal ? '.final' : ''}.ass`)
 // ffmpeg's filtergraph parser treats the path literally, but a workspace path with
 // spaces is a recurring source of "Invalid argument" — the burn copy lives in /tmp.
 const burnAssPath = `/tmp/dsh-${slug}-${label}.ass`
@@ -269,10 +287,30 @@ console.log(`  ${words.length} words → ${pages.length} caption pages (${(words
 // Control renders (--no-captions) exist to be compared against, never to be watched. They go to
 // their own folder, because the pane used to pick the newest file in `out/` and showed a
 // caption-less control as if it were the result.
-const outDir = resolve('out', withCaptions ? '' : 'controls')
+// Seek, and bound how much of the file is read. Without this, ffmpeg decodes from the START of the
+// file to the window end and throws away everything before it: harmless on the 540p proxy, ruinous on
+// a 4K master (measured: a window at 3:42 needed ~15 minutes of 4K decoding before the first output
+// frame, and it gets worse the later the window is — a long-form window at 25:00 would decode for 25
+// minutes). `-copyts` is NOT an option here: it cancels the seek (measured: 0 frames in 40 s) because
+// it preserves original timestamps by decoding from the beginning. Instead the seek rebases the input
+// to zero and the select expressions are shifted to match.
+const seekMs = Math.max(0, fromMs - 2_000)
+const seekSec = seekMs / 1000
+const readSec = Math.max(1, (toMs - seekMs) / 1000) + 1
+const seekFlags = ['-ss', seekSec.toFixed(3), '-t', readSec.toFixed(3)]
+
+// Controls first: a --no-captions render is a measuring instrument, never a deliverable, so it can
+// never land in out/final/ no matter what else was asked for.
+const outDir = resolve('out', withCaptions ? (isFinal ? 'final' : '') : 'controls')
 await mkdir(outDir, { recursive: true })
 const outPath = join(outDir, `${slug}-${label}.mp4`)
-const sel = compactSelectExpr(win)
+// Select expressions are written in SOURCE time, and the input now starts at `seekMs`, so the regions
+// are shifted to the rebased timeline. Everything downstream (captions, graphics, notes) is in
+// program time, which is rebased at setpts and unaffected.
+const selWin = seekMs === 0
+  ? win
+  : { ...win, regions: win.regions.map((r) => ({ ...r, srcStartMs: Math.max(0, r.srcStartMs - seekMs), srcEndMs: Math.max(0, r.srcEndMs - seekMs) })) }
+const sel = compactSelectExpr(selWin)
 const noVoice = argv.includes('--no-voice-polish')
 const voice = noVoice
   ? { filters: 'anull', description: 'raw audio (voice polish off)' }
@@ -369,11 +407,20 @@ const started = Date.now()
 // reads as a hang. `-progress pipe:1` gives a frame counter we can turn into a percentage.
 const expectedSeconds = win.programDurationMs / 1000
 let lastPct = -10
+
+if (process.env.DSH_RENDER_DEBUG === '1') console.log(`  ffmpeg: ${JSON.stringify(filter)}`)
 const renderExit = await run('ffmpeg', [
-  '-hide_banner', '-v', 'error', '-y', '-i', proxy, '-i', src.proxies.audio, ...gplan.extraInputs,
+  '-hide_banner', '-v', 'error', '-y', ...seekFlags, '-i', input, ...seekFlags, '-i', src.proxies.audio, ...gplan.extraInputs,
   '-filter_complex', filter, '-map', '[outv]', '-map', '[outa]',
-  '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
-  '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart',
+  ...(isFinal
+    ? ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000']
+    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000']),
+  // Frame-rate passthrough. Without this ffmpeg resamples the filter output to its default 25 fps and
+  // silently drops the rest: every render in this project was 25 fps while the source was 60 fps —
+  // measured 51 output frames from 120 input frames per 2 s. Timestamps stayed correct so cuts and
+  // captions looked right, but motion lost more than half its frames. Both tiers pass through.
+  '-fps_mode', 'passthrough',
+  '-movflags', '+faststart',
   '-progress', 'pipe:1', '-nostats', outPath,
 ], {
   onProgress: (doneSeconds: number) => {
@@ -413,6 +460,62 @@ await writeFile(join(paths.render, 'regions.json'), JSON.stringify({
   label, fromMs, toMs, programMs: win.programDurationMs,
   regions: win.regions.map((r) => ({ srcStartMs: r.srcStartMs, srcEndMs: r.srcEndMs, progStartMs: r.progStartMs })),
 }, null, 2) + '\n')
+
+// --- delivery bundle (final only) ---------------------------------------
+// A video on its own is not a deliverable: a client or a social platform wants the subtitle file, a
+// still for the thumbnail, and a record of what was rendered from which source. Written next to the
+// video so the bundle can be handed over as a folder.
+const srtPath = outPath.replace(/\.mp4$/, '.srt')
+const thumbPath = outPath.replace(/\.mp4$/, '.jpg')
+const deliveryPath = outPath.replace(/\.mp4$/, '.delivery.json')
+
+if (isFinal && withCaptions) {
+  const stamp = (ms: number): string => {
+    const total = Math.max(0, Math.round(ms))
+    const h = Math.floor(total / 3_600_000)
+    const m = Math.floor((total % 3_600_000) / 60_000)
+    const sec = Math.floor((total % 60_000) / 1000)
+    const millis = total % 1000
+    const pad = (n: number, w = 2): string => String(n).padStart(w, '0')
+    return `${pad(h)}:${pad(m)}:${pad(sec)},${pad(millis, 3)}`
+  }
+  // Same rule as the burned captions: a cue holds until the NEXT cue starts (or until a suppressed
+  // range begins), because a gap between them reads as flicker. Using page.endMs alone produced cues
+  // that all ended at the last frame — a subtitle file where every word stays up for the whole clip.
+  const srt = pages
+    .map((page, i) => {
+      const text = page.lines.length > 0 ? page.lines.join('\n') : page.words.map((w) => w.text).join(' ')
+      const nextStart = pages[i + 1]?.startMs ?? Number.POSITIVE_INFINITY
+      const end = Math.min(nextStart, page.holdUntilMs ?? Number.POSITIVE_INFINITY, win.programDurationMs)
+      const safeEnd = Number.isFinite(end) && end > page.startMs ? end : page.endMs
+      return `${i + 1}\n${stamp(page.startMs)} --> ${stamp(safeEnd)}\n${text}\n`
+    })
+    .join('\n')
+  await writeFile(srtPath, srt)
+
+  // One frame, a little into the clip, as the still a platform will show before playback.
+  const thumbAt = Math.min(Math.max(0.5, win.programDurationMs / 1000 / 3), Math.max(0.5, win.programDurationMs / 1000 - 0.2))
+  const thumbExit = spawnSync('ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-ss', thumbAt.toFixed(3), '-i', outPath, '-frames:v', '1', '-q:v', '2', thumbPath], { encoding: 'utf8' })
+  if (thumbExit.status !== 0) console.warn(`  thumbnail failed: ${(thumbExit.stderr ?? '').split('\n')[0]}`)
+
+  const sha = async (path: string): Promise<string> => createHash('sha256').update(await readFile(path)).digest('hex')
+  const sizeOf = async (path: string): Promise<number | null> => {
+    try { return (await stat(path)).size } catch { return null }
+  }
+  await writeFile(deliveryPath, JSON.stringify({
+    slug, label, renderedAt: new Date().toISOString(),
+    source: { name: src.name ?? src.path.split('/').pop(), path: src.path, width: SRC_W, height: SRC_H, codec: src.codec ?? null, fps: src.fps ?? null },
+    window: { fromMs, toMs }, programMs: win.programDurationMs, removedPauseMs: win.removedMs,
+    output: { width: W, height: H, orientation, background, captions: withCaptions ? captionMode : 'none', font: style.fontFamily, captionPages: pages.length, encoder: 'libx264 medium crf18', audio: 'aac 192k 48kHz' },
+    files: {
+      video: { name: outPath.split('/').pop(), bytes: await sizeOf(outPath), sha256: await sha(outPath) },
+      subtitles: { name: srtPath.split('/').pop(), bytes: await sizeOf(srtPath), sha256: await sha(srtPath), cues: pages.length, format: 'srt' },
+      thumbnail: { name: thumbPath.split('/').pop(), bytes: await sizeOf(thumbPath), atMs: Math.round(thumbAt * 1000) },
+    },
+    edit: { notes: storedNotes.length, cutDecisions: cutPlan === null ? 0 : cutPlan.decisions.length, graphics: combinedGraphics.graphics.length },
+  }, null, 2) + '\n')
+  console.log(`  delivery: ${srtPath.split('/').pop()} · ${thumbPath.split('/').pop()} · ${deliveryPath.split('/').pop()}`)
+}
 
 const wall = (Date.now() - started) / 1000
 const info = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration,size:stream=codec_type,width,height', '-of', 'json', outPath], { encoding: 'utf8' })
