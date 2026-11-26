@@ -77,6 +77,38 @@ export function programToSource(regions: Region[], progMs: number): number | und
   return undefined
 }
 
+/** Convert a source time into program time. Undefined when that moment is absent from the render. */
+export function sourceToProgram(regions: Region[], srcMs: number): number | undefined {
+  for (const r of regions) {
+    if (srcMs >= r.srcStartMs && srcMs <= r.srcEndMs) return r.progStartMs + (srcMs - r.srcStartMs)
+  }
+  return undefined
+}
+
+/**
+ * Each note annotated with where it currently sits on the programme, or left unannotated when the
+ * last render has no such moment.
+ *
+ * That distinction is the whole point: a cut is stored in SOURCE time and re-applied on every
+ * render, so a cut that has already been rendered no longer occupies any programme position. The
+ * pane draws a removable block only for a note that still has one — otherwise it would paint an
+ * "undo me" marker over unrelated footage.
+ */
+export function notesWithProgram(
+  regions: Region[],
+  notes: Note[],
+): (Note & { progStartMs?: number; progEndMs?: number })[] {
+  return notes.map((n) => {
+    const progStartMs = sourceToProgram(regions, n.srcStartMs)
+    const progEndMs = sourceToProgram(regions, n.srcEndMs)
+    return {
+      ...n,
+      ...(progStartMs === undefined ? {} : { progStartMs: Math.round(progStartMs) }),
+      ...(progEndMs === undefined ? {} : { progEndMs: Math.round(progEndMs) }),
+    }
+  })
+}
+
 export async function addNote(
   projectsRoot: string,
   slug: string,
@@ -91,11 +123,15 @@ export async function addNote(
   if (srcStart === undefined || srcEnd === undefined) {
     throw new Error('that moment is not inside the last render — render first, then add the note')
   }
+  // A minimum span keeps a stray click from creating a zero-length graphics or caption note. A CUT
+  // is different: widening it silently removes footage the owner did not mark, so it keeps only a
+  // token floor and honours the selection as drawn.
+  const minSpan = input.kind === 'cut' ? 50 : 300
   const note = Note.parse({
     id: nextId,
     kind: input.kind,
     srcStartMs: Math.round(srcStart),
-    srcEndMs: Math.round(Math.max(srcEnd, srcStart + 300)),
+    srcEndMs: Math.round(Math.max(srcEnd, srcStart + minSpan)),
     text: input.text,
     ...(input.asset === undefined ? {} : { asset: input.asset }),
     createdAt: new Date().toISOString(),
@@ -112,7 +148,7 @@ export async function deleteNote(projectsRoot: string, slug: string, id: string)
 }
 
 /** Regions from the most recent render sidecar, wherever it landed. */
-async function latestRegions(projectsRoot: string, slug: string): Promise<Region[]> {
+export async function latestRegions(projectsRoot: string, slug: string): Promise<Region[]> {
   const path = join(projectsRoot, slug, 'render', 'regions.json')
   if (!existsSync(path)) return []
   const data = JSON.parse(await readFile(path, 'utf8')) as { regions?: Region[] }

@@ -371,6 +371,34 @@ const finalStage = [
 ]
 const finalChain = finalStage.length === 1 ? '' : `,${finalStage.slice(1).join(',')}`
 
+// ---- framing pull (zoom) -------------------------------------------------
+// The composite is ONE continuous stream in program time, so a zoom is a time-varying scale rather
+// than a per-clip effect. Each range ramps the scale linearly across its span and then HOLDS, which
+// is what lets a `zoom-in` early and a `zoom-out` later compose into a single push-and-release
+// without either needing to know the other's factor.
+//
+// The scale filter's size expressions do see `t`, but its parser rejects the `>=` operator, so the
+// ramp is clamped with clip() and reads 0 before the range and 1 after it. Commas inside a filter
+// argument must be escaped or the graph parser treats them as filter separators.
+const ZOOM_AMOUNT = Number(opt('zoom', '0.12'))
+const ZOOM_MAX = 1.4
+const zoomFilters: string[] = []
+if (applied.zooms.length > 0 && Number.isFinite(ZOOM_AMOUNT) && ZOOM_AMOUNT > 0) {
+  const terms = applied.zooms.map((z) => {
+    const a = (z.startMs / 1000).toFixed(3)
+    const b = (z.endMs / 1000).toFixed(3)
+    const span = Math.max(0.001, (z.endMs - z.startMs) / 1000).toFixed(3)
+    return `${z.dir > 0 ? '+' : '-'}${ZOOM_AMOUNT}*clip((t-${a})/${span}\\,0\\,1)`
+  })
+  const z = `min(1${terms.join('')}\\,${ZOOM_MAX})`
+  zoomFilters.push(
+    `scale=w='iw*${z}':h='ih*${z}':eval=frame:flags=lanczos`,
+    `crop=${W}:${H}`,
+  )
+  console.log(`  zoom: ${applied.zooms.length} range(s) at ${(ZOOM_AMOUNT * 100).toFixed(0)}% — ` +
+    applied.zooms.map((v) => `${v.dir > 0 ? 'in' : 'out'} ${(v.startMs / 1000).toFixed(1)}–${(v.endMs / 1000).toFixed(1)}s`).join(' · '))
+}
+
 let base: string[]
 if (wantsFill) {
   // Fit the WHOLE frame and fill the remainder with a blurred copy of itself. Cropping a 9:16
@@ -378,7 +406,7 @@ if (wantsFill) {
   // the room and half the gesture. A blurred self-background needs no subject matte, so it
   // cannot produce halos around hair or hands.
   const blurSigma = background === 'studio' ? 42 : 28
-  const graded = [...gradeChain, 'format=yuv420p'].join(',')
+  const graded = [...gradeChain, 'format=yuv420p', ...zoomFilters].join(',')
   base = [
     `[0:v]select='${sel}',setpts=N/FRAME_RATE/TB,split=2[bg][fg]`,
     `[bg]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},gblur=sigma=${blurSigma},eq=brightness=0.04:saturation=0.85[bgv]`,
@@ -391,6 +419,7 @@ if (wantsFill) {
     'setpts=N/FRAME_RATE/TB',
     ...(orientation === 'vertical' ? [`crop=${cropW}:${SRC_H}:${cropX}:0`, `scale=${W}:${H}:flags=lanczos`] : []),
     ...gradeChain,
+    ...zoomFilters,
   ]
   base = [`[0:v]${chain.join(',')}[vgbase]`]
 }

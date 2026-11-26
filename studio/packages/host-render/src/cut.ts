@@ -103,8 +103,12 @@ export function compactWindow(silence: SilenceMap, fromMs: number, toMs: number,
 
   const kept: [number, number][] = []
   for (const span of rawSpans) {
-    const prev = kept[kept.length - 1]
-    if (span[1] - span[0] < minSpeechMs && prev !== undefined) { prev[1] = span[1]; continue }
+    // A span shorter than the speech floor is detector noise, not speech, so it is DROPPED. It used
+    // to be merged into the previous region by extending that region's end — which bridged whatever
+    // cut separated the two and put the silence back. With a window ending past the last real pause
+    // that was no sliver of noise but the whole remaining tail: a 51.8 s source rendered as 25.9 s
+    // of programme because 7.7 s of trailing silence had been welded onto the final region.
+    if (span[1] - span[0] < minSpeechMs) continue
     kept.push([...span] as [number, number])
   }
 

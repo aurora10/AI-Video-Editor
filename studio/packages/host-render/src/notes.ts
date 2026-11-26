@@ -27,6 +27,12 @@ export interface AppliedNotes {
   unhandled: Note[]
   /** How many 'cut' notes were collected (they are applied via the window, not here). */
   cutCount: number
+  /**
+   * Framing pulls, in PROGRAM time. `dir` is +1 to push in and −1 to pull back out; the scale ramps
+   * across the span and then HOLDS, so a `zoom-in` early and a `zoom-out` later describe one
+   * push-and-release without needing to know each other's factor.
+   */
+  zooms: { startMs: number; endMs: number; dir: 1 | -1 }[]
 }
 
 /** Map a source timestamp to program time, or undefined when it falls in a removed span. */
@@ -64,7 +70,7 @@ export const toProgramNear = (win: CompactedWindow, srcMs: number): number | und
  *   survives".
  */
 export function applyNotes(notes: Note[], win: CompactedWindow, opts: ApplyOptions = {}, clampToEdge = true): AppliedNotes {
-  const out: AppliedNotes = { extraCuts: [], captionSuppressed: [], graphics: [], unhandled: [], cutCount: 0 }
+  const out: AppliedNotes = { extraCuts: [], captionSuppressed: [], graphics: [], unhandled: [], cutCount: 0, zooms: [] }
 
   const mapSpan = (a: number, b: number): [number, number] | undefined => {
     const s = toProgramNear(win, a)
@@ -123,6 +129,14 @@ export function applyNotes(notes: Note[], win: CompactedWindow, opts: ApplyOptio
             radiusPx: 16,
             src: note.asset,
           })
+        }
+        break
+      case 'zoom-in':
+      case 'zoom-out':
+        // Under a tenth of a second there is no room for the eye to read a push, so it is ignored
+        // rather than becoming an invisible glitch.
+        if (span !== undefined && span[1] - span[0] >= 100) {
+          out.zooms.push({ startMs: span[0], endMs: span[1], dir: note.kind === 'zoom-in' ? 1 : -1 })
         }
         break
       case 'free':

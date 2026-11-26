@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { confine, isTrustedLocalRequest, serveFile } from './media.js'
 import { OPTIONS, readProject, writeProjectSettings, type RenderSettings } from './settings.js'
-import { addNote, deleteNote, readNotes, readTimeline } from './notes.js'
+import { addNote, deleteNote, latestRegions, notesWithProgram, readNotes, readTimeline } from './notes.js'
 import { askAgent, type AgentsLike } from './bridge.js'
 import { readAiCandidates, readCandidates, readWindow, writeWindow } from './window.js'
 
@@ -126,7 +126,7 @@ export function apply(
             window: await readWindow(projectsRoot, slug),
             candidates: await readCandidates(projectsRoot, slug),
             aiCandidates: await readAiCandidates(projectsRoot, slug),
-            notes: await readNotes(projectsRoot, slug),
+            notes: notesWithProgram(await latestRegions(projectsRoot, slug), await readNotes(projectsRoot, slug)),
             render: latest === undefined
               ? null
               : {

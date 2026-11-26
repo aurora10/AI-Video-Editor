@@ -18,6 +18,10 @@ export const NoteKind = z.enum([
   'text-card',
   /** Put an image inset on screen here. */
   'image-inset',
+  /** Push the framing in across this range, and hold it there afterwards. */
+  'zoom-in',
+  /** Pull the framing back out across this range, and hold it there afterwards. */
+  'zoom-out',
   /** A plain instruction for the agent — not something the renderer can act on alone. */
   'free',
 ])
@@ -45,6 +49,8 @@ export const NOTE_KIND_LABEL: Record<NoteKind, string> = {
   'hide-captions': 'No captions here',
   'text-card': 'Text card',
   'image-inset': 'Image here',
+  'zoom-in': 'Zoom in',
+  'zoom-out': 'Zoom out',
   free: 'Instruction',
 }
 
@@ -54,5 +60,7 @@ export const NOTE_IS_AUTOMATIC: Record<NoteKind, boolean> = {
   'hide-captions': true,
   'text-card': true,
   'image-inset': true,
+  'zoom-in': true,
+  'zoom-out': true,
   free: false,
 }

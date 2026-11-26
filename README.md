@@ -16,6 +16,33 @@ Reverse-engineered from a working Claude-based workflow (see `docs/reference/tra
 | Target | Single-operator, local (DSH `web` profile), out-of-tree plugin bundle · `deepseek-v4-flash` for bulk work · preview at 540p, delivery at 1080p |
 | Hardware baseline | Intel i7-3720QM · 8 GB · FFmpeg 7.0.2 · Chrome 156 → T0-first, ≤2 Chromium workers |
 
+## Editing on the timeline
+
+The pane is the editor, not a preview. Drag a stretch on the bar under the player and the composer turns
+it into one of three things, each re-rendering only what changed:
+
+| Marker | What it does |
+|---|---|
+| **Cut** | removes the stretch; the neighbours butt together |
+| **Zoom in** / **Zoom out** | ramps the framing across the stretch and then holds, so one of each composes into a push-and-release without either knowing the other's amount |
+| **No captions** / **Text card** / **Image** | suppresses captions, or puts something on screen there |
+
+Cuts are stored in **source time** and re-applied on every render, so a cut survives a change of pace or
+a re-window. That also means a cut which has already been rendered away has no programme position left:
+it is listed with what it removed and restored with an ✕, rather than painted as a block over unrelated
+footage.
+
+Zoom is a time-varying scale on the composited frame, applied **before** the captions are burned, so the
+text never grows with the picture. Measured on the reference clip (SSIM against the unzoomed render):
+
+```
+before the range   → 1.000000   untouched; the pull leaks nowhere
+inside the hold    → 0.732      the framing is genuinely pushed in
+after the release  → 0.989      released; the residue is lanczos resampling, not framing
+```
+
+Depth is 12% by default, overridable per render with `--zoom`.
+
 ## Documents
 
 | Doc | What it is |

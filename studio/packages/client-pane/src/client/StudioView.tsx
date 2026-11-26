@@ -31,7 +31,11 @@ interface PaneNote {
   srcEndMs: number
   text: string
   status: string
+  createdAt?: string
   authoredProgramMs?: number
+  /** Where this moment sits in the CURRENT render. Absent once a cut has been rendered away. */
+  progStartMs?: number
+  progEndMs?: number
 }
 
 const api = async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -50,7 +54,15 @@ const STYLES = `
 .dshstudio h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
 .dshstudio .sub { opacity: .55; font-size: 12px; margin-bottom: 14px; }
 .dshstudio .stage { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.dshstudio video { width: 100%; max-height: 62vh; background: #000; border-radius: 10px; }
+/* The player used to take 62vh, which on a 900px window is 558px — enough to push the timeline to
+   y=874 and the button bar to y=1068, both below the fold. The controls looked deleted when they
+   were merely underneath. The player is capped, and the timeline and its buttons are promoted above
+   the window picker, which is the block you reach for least often. */
+.dshstudio video { width: 100%; max-height: 40vh; background: #000; border-radius: 10px; }
+.dshstudio .stage > .timeline-wrap { order: 1; }
+.dshstudio .stage > .bar { order: 2; }
+.dshstudio .stage > .group { order: 3; }
+.dshstudio .stage > .status { order: 4; }
 .dshstudio .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dshstudio button { font: inherit; border-radius: 8px; border: 1px solid #3a3a3a; background: #1d1d1d; color: inherit; padding: 6px 11px; cursor: pointer; }
 .dshstudio button:hover:not(:disabled) { background: #262626; }
@@ -70,7 +82,7 @@ const STYLES = `
 .dshstudio .opts.ai button { border-color: #4a3a12; background: #241d08; }
 .dshstudio .auto { display: flex; align-items: center; gap: 6px; font-size: 12px; opacity: .75; }
 .dshstudio .timeline-wrap { display: flex; flex-direction: column; gap: 8px; }
-.dshstudio .timeline { position: relative; height: 30px; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; cursor: crosshair; touch-action: none; }
+.dshstudio .timeline { position: relative; height: 44px; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; cursor: crosshair; touch-action: none; }
 .dshstudio .timeline .sel { position: absolute; top: 0; bottom: 0; background: rgba(43,108,176,.45); border-left: 1px solid #2b6cb0; border-right: 1px solid #2b6cb0; }
 .dshstudio .timeline .head { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #ffd479; pointer-events: none; }
 .dshstudio .timeline .pin { position: absolute; top: 4px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; pointer-events: none; }
@@ -78,6 +90,12 @@ const STYLES = `
 .dshstudio .timeline .pin.hide-captions { background: #9ed0ff; }
 .dshstudio .timeline .pin.text-card { background: #ffd479; }
 .dshstudio .timeline .pin.free { background: #c792ea; }
+.dshstudio .timeline .pin.zoom-in, .dshstudio .timeline .pin.zoom-out { background: #7ad6a8; }
+/* A cut is a stretch of footage that is gone, so it is drawn as a striped block rather than a
+   point: you can see what it costs and click it away. */
+.dshstudio .timeline .cutblock { position: absolute; top: 3px; bottom: 3px; background: repeating-linear-gradient(45deg, rgba(255,107,107,.34) 0 6px, rgba(255,107,107,.15) 6px 12px); border: 1px solid #ff6b6b; border-radius: 4px; display: flex; align-items: center; justify-content: center; min-width: 10px; overflow: hidden; }
+.dshstudio .timeline .cutblock button { all: unset; cursor: pointer; color: #ffd0d0; font-size: 11px; line-height: 1; padding: 1px 3px; border-radius: 3px; }
+.dshstudio .timeline .cutblock button:hover { background: rgba(255,107,107,.45); color: #fff; }
 .dshstudio .time { font: 12px ui-monospace, monospace; opacity: .7; }
 .dshstudio .composer { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .dshstudio .time-input { flex: 0 0 110px; min-width: 90px; }
@@ -109,6 +127,8 @@ const injectStyles = (): void => {
 
 const NOTE_LABEL = {
   cut: 'Cut',
+  'zoom-in': 'Zoom in',
+  'zoom-out': 'Zoom out',
   'hide-captions': 'No captions',
   'text-card': 'Text card',
   'image-inset': 'Image',
@@ -253,6 +273,23 @@ export function StudioView(props: StudioViewProps) {
   const programMs = state?.timeline?.programMs ?? 0
   const pct = (ms: number) => (programMs === 0 ? 0 : Math.max(0, Math.min(100, (ms / programMs) * 100)))
 
+  // A cut is stored in SOURCE time and re-applied on every render, so once a render has happened
+  // since it was written there is no programme position left to point at — the footage is gone.
+  // The server's `progStartMs` is authoritative when the running build provides it; otherwise the
+  // note's authored programme time is used, but only while no render has happened since.
+  const renderAt = state?.render?.mtimeMs ?? 0
+  const cutSpan = (n: PaneNote): [number, number] | undefined => {
+    if (n.kind !== 'cut') return undefined
+    if (n.progStartMs !== undefined && n.progEndMs !== undefined) return [n.progStartMs, n.progEndMs]
+    if (n.authoredProgramMs === undefined) return undefined
+    if (Date.parse(n.createdAt ?? '') < renderAt) return undefined
+    return [n.authoredProgramMs, n.authoredProgramMs + Math.max(0, n.srcEndMs - n.srcStartMs)]
+  }
+  const openCuts = (state?.notes ?? [])
+    .map((n) => ({ note: n, span: cutSpan(n) }))
+    .filter((x): x is { note: PaneNote; span: [number, number] } => x.span !== undefined)
+  const cutMs = openCuts.reduce((a, x) => a + Math.max(0, x.span[1] - x.span[0]), 0)
+
   const msFromEvent = (e: React.PointerEvent<HTMLDivElement>): number => {
     const rect = e.currentTarget.getBoundingClientRect()
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
@@ -328,9 +365,63 @@ export function StudioView(props: StudioViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingRender, state?.job?.status])
 
+  // The harness pins its chat composer across the BOTTOM of the view area (`.composerSeat`,
+  // 1152x126 measured), which is exactly the space the timeline and controls want. Dock it into the
+  // left rail instead. Two deliberate choices:
+  //   - the rule hangs off a class this view adds on mount, so Chat and Trajectory are untouched;
+  //   - it targets the stable `data-composer-seat` hook rather than a hashed CSS-module class, which
+  //     changes on every rebuild of the harness.
+  // The seat is fixed, so it stops occupying layout space and the view area grows underneath it —
+  // and the wrapper that reserved the strip is collapsed so it cannot keep the gap open.
+  useEffect(() => {
+    const style = document.createElement('style')
+    style.id = 'dsh-studio-composer-dock'
+    style.textContent = `
+      body.dsh-studio-docked div:has(> [data-composer-seat]) {
+        position: static !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        background: transparent !important;
+      }
+      body.dsh-studio-docked [data-composer-seat] {
+        position: fixed !important;
+        left: 0 !important;
+        bottom: 0 !important;
+        width: 280px !important;
+        max-height: 55vh;
+        overflow: auto;
+        z-index: 60;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        background: #111;
+        border-right: 1px solid #2a2a2a;
+        border-top: 1px solid #2a2a2a;
+      }
+      body.dsh-studio-docked [data-composer-seat] * { max-width: 100%; }
+      body.dsh-studio-docked [data-composer-seat] textarea { width: 100% !important; }
+    `
+    document.head.appendChild(style)
+    document.body.classList.add('dsh-studio-docked')
+    return () => {
+      style.remove()
+      document.body.classList.remove('dsh-studio-docked')
+    }
+  }, [])
+
   const videoUrl = useMemo(() => {
-    if (state?.job?.status === 'done' && state.job.outputUrl !== undefined) return `${state.job.outputUrl}?t=${Date.now()}`
-    return state?.render?.url ?? null
+    const recorded = state?.render?.url ?? null
+    const job = state?.job
+    if (job?.status === 'done' && job.outputUrl !== undefined) {
+      // A finished job's URL is only the newest thing while it is actually newer. A render started
+      // from the shell records `lastRender`, but a job object left in the server's memory keeps
+      // pointing at its own older file — which made the player show a 25.90s cut with 7.7s of
+      // dead air while the corrected 16.10s render sat on disk unplayed.
+      const startedAt = Number((job as { startedAt?: number }).startedAt ?? 0)
+      if (startedAt > 0 && (state?.render?.mtimeMs ?? 0) > startedAt) return recorded
+      return `${job.outputUrl}?t=${Math.round(state?.render?.mtimeMs ?? Date.now())}`
+    }
+    return recorded === null ? null : `${recorded}?t=${Math.round(state?.render?.mtimeMs ?? 0)}`
   }, [state])
 
   if (error !== null && state === null) {
@@ -420,7 +511,18 @@ export function StudioView(props: StudioViewProps) {
               {selection !== null && selection.to > selection.from && (
                 <div className="sel" style={{ left: `${pct(selection.from)}%`, width: `${pct(selection.to) - pct(selection.from)}%` }} />
               )}
-              {(state?.notes ?? []).map((n) => (
+              {openCuts.map(({ note, span }) => (
+                <div
+                  key={note.id}
+                  className="cutblock"
+                  style={{ left: `${pct(span[0])}%`, width: `${Math.max(0.8, pct(span[1]) - pct(span[0]))}%` }}
+                  title={`cut ${fmt(span[0])}–${fmt(span[1])} · ${((span[1] - span[0]) / 1000).toFixed(1)}s · ✕ restores it`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button onClick={() => void removeNote(note.id)} title="restore this footage">✕</button>
+                </div>
+              ))}
+              {(state?.notes ?? []).filter((n) => n.kind !== 'cut').map((n) => (
                 <div key={n.id} className={`pin ${n.kind}`} style={{ left: `${pct(n.authoredProgramMs ?? 0)}%` }} title={`${n.kind}: ${n.text || '(no text)'}`} />
               ))}
               <div className="head" style={{ left: `${pct(playheadMs)}%` }} />
@@ -428,9 +530,10 @@ export function StudioView(props: StudioViewProps) {
             <div className="time">
               {fmt(playheadMs)} / {fmt(programMs)}
               {selection !== null && selection.to > selection.from + 50 && ` · selected ${fmt(selection.from)}–${fmt(selection.to)}`}
+              {cutMs > 0 && ` · ${openCuts.length} cut${openCuts.length === 1 ? '' : 's'} −${(cutMs / 1000).toFixed(1)}s → ${fmt(Math.max(0, programMs - cutMs))}`}
             </div>
             <div className="composer">
-              {(['cut', 'hide-captions', 'text-card', 'image-inset', 'free'] as const).map((k) => (
+              {(['cut', 'zoom-in', 'zoom-out', 'hide-captions', 'text-card', 'image-inset', 'free'] as const).map((k) => (
                 <button key={k} aria-pressed={noteKind === k} onClick={() => setNoteKind(k)}>{NOTE_LABEL[k]}</button>
               ))}
               {noteKind === 'image-inset' && (
@@ -457,7 +560,7 @@ export function StudioView(props: StudioViewProps) {
                 {(state?.notes ?? []).map((n) => (
                   <div key={n.id} className="noterow">
                     <span className={`kindtag ${n.kind}`}>{NOTE_LABEL[n.kind as keyof typeof NOTE_LABEL] ?? n.kind}</span>
-                    <span className="t">{fmt(n.authoredProgramMs ?? 0)}</span>
+                    <span className="t">{fmt(n.authoredProgramMs ?? 0)}{n.kind === 'cut' && ` · −${((n.srcEndMs - n.srcStartMs) / 1000).toFixed(1)}s`}</span>
                     <span className="txt">{n.text || '—'}</span>
                     <button onClick={() => void removeNote(n.id)} title="delete">×</button>
                   </div>

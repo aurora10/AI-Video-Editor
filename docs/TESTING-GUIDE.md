@@ -86,16 +86,19 @@ The right side fills with the editor. Top to bottom:
 
 | What you see | What it is |
 |---|---|
+| the video itself | the newest render, playable in place. Its height is capped at 40% of the window so the controls under it stay on screen |
+| `0:00.0 / 1:43.6` and the bar under it | where you are, and the timeline. Click to jump, drag to select a stretch |
+| **Cut · Zoom in · Zoom out · No captions · Text card · Image · Instruction** + **Add note for selection** | the composer: select a stretch, then say what should happen across it |
+| **Re-render · Plan cuts with AI · Ask for a review** | do the work, or ask the AI about it |
+| the notes list (`NO CAPTIONS 0:30.0 …`) | every note you left, with an × to delete it |
 | **WINDOW — WHICH PART OF THE FOOTAGE** | which piece of the source video you are editing. Useful when the source is a 40-minute recording and you want a 60-second piece out of it |
 | `editing source 3:42.6–4:27.9 (45s, candidate)` | the current choice, in timecode. "candidate" means the AI suggested it |
 | **Suggest windows with AI** and the ★ buttons | click one and that part of the video becomes the one you're editing |
-| the video itself | the newest render, playable in place |
-| `0:00.0 / 1:43.6` and the bar under it | where you are, and the timeline. Click to jump, drag to select a stretch |
-| **Cut · No captions · Text card · Image · Instruction** + **Add note at playhead** | the composer: select a stretch, then leave a note about it |
-| the notes list (`NO CAPTIONS 0:30.0 …`) | every note you left, with an × to delete it |
-| **Re-render · Plan cuts with AI · Ask for a review** | do the work, or ask the AI about it |
 | `latest: …mp4` | which file you are watching |
 | **CAPTIONS / FONT / SOUND / PACE / MUMBLES / FORMAT / BACKGROUND / GRAPHICS** | the settings column, exercised in T3 |
+
+The **chat box sits in the left sidebar**, not across the bottom of the editor — it only docks there
+while you are on the Studio tab, so the Chat tab is unchanged.
 
 If you see all of that, everything underneath is working. If the tab is there but blank, the page is
 stale — hard reload; if it persists, tell me.
@@ -418,8 +421,10 @@ X". **Both are acceptable** — the second is more likely.
 | 2 | Drag across the bar | a blue selection appears; readout shows `selected 0:12.0–0:18.0` |
 | 3 | Composer → **No captions** → **Add note at playhead** | a row appears in the notes list; a render starts |
 | 4 | Play that stretch in the result | captions gone **exactly there**, unchanged elsewhere |
-| 5 | Composer → **Cut**, select a stumble, add it | the stretch is removed; the video shortens |
-| 6 | Composer → **Instruction**, type *"make the captions bigger from here"* | the note is stored but **nothing changes** — free text is for the AI, not the renderer; the log says `needs the agent` |
+| 5 | Composer → **Cut**, select a stumble, add it | a **striped red block** appears on the bar for that stretch; the video shortens and the two sides butt together |
+| 6 | Look at the notes list after the render | the row reads `CUT 0:12.0 · −1.5s`, with the amount it removed |
+| 7 | Click the **×** on that row | the footage comes back and the video lengthens again |
+| 8 | Composer → **Instruction**, type *"make the captions bigger from here"* | the note is stored but **nothing changes** — free text is for the AI, not the renderer; the log says `needs the agent` |
 
 > **Judge:** was leaving a note clearer than typing the same thing in chat? Step 6 especially — was it
 > obvious that Instruction notes do nothing on their own?
@@ -435,6 +440,29 @@ X". **Both are acceptable** — the second is more likely.
 log), or an honest "I cannot see the frames". It should **not** invent impressions of the picture.
 
 > **Judge:** specific and useful, or generic? Did it pretend to have watched?
+
+```
+```
+
+## T1.10 — Zoom in and out (5 min)
+
+A zoom here is a **framing pull across a stretch**, not a cut. **Zoom in** ramps the scale from 100%
+to 112% across the range and *holds* it; **Zoom out** ramps it back. That is why one push early and one
+release later compose into a single zoom in-and-out without either needing to know the other's amount.
+
+| # | Do this | Expect |
+|---|---|---|
+| 1 | Drag a ~1.5 s stretch, composer → **Zoom in** → **Add note for selection** | a render starts; the framing pushes in across that stretch and stays closer |
+| 2 | Drag a later ~1.5 s stretch → **Zoom out** → add it | the framing pulls back out and stays wide |
+| 3 | Compare the half-second *before* the first push with an older render | identical — the zoom does not leak outside its range |
+| 4 | Play the stretch with captions on | captions stay the same size; they are burned *after* the zoom, so they never grow with the picture |
+| 5 | Drag a 0.05 s stretch → **Zoom in** | ignored. Under a tenth of a second there is nothing for the eye to read |
+
+> **Judge:** did the push read as a deliberate move or as a wobble? It is most visible where the
+> speaker's head is steady, so judge on a still passage rather than a gesture.
+
+**If it refuses with `invalid_enum_value`:** the server was started before zoom existed. Restart it —
+that error is the running process validating against its old list, not a bad selection.
 
 ```
 ```
@@ -511,6 +539,10 @@ re-render, so wait for it (or the next click queues behind it).
 | 10 | **Plan cuts with AI** | the AI rewrites the cut for the current passage and re-renders |
 | 11 | **Ask for a review** | it asks the AI about the current render |
 | 12 | **Replay**, then the bar under the player | the video replays; clicking jumps |
+| 13 | **Zoom in** on a ~1.5 s stretch | the framing pushes in across it and holds; captions stay the same size |
+| 14 | **Zoom out** on a later stretch | the framing pulls back out and stays wide |
+| 15 | **Cut** on a stretch, then the **×** on its striped block | the footage is removed and the video shortens; the × brings it back |
+| 16 | The **×** on any row in the notes list | that note disappears and a render starts |
 
 > **Judge:** which of these felt like a real editor's control, and which felt like a debug switch?
 
